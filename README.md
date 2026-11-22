@@ -17,7 +17,7 @@ Before proceeding, ensure you have the following installed:
 
 2. **Update the Environment Configuration**
    - Open the project folder.
-   - Locate the `.env` file (or create one by copying the `.env.example` file).
+   - Create a `.env` file by copying the `.env.example` file.
    - Update the database credentials in the `.env` file, such as `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD`, to match your local setup.
 
 3. **Create the Database**
@@ -29,6 +29,10 @@ Before proceeding, ensure you have the following installed:
    - Run the following command to install the required Composer dependencies:
      ```bash
      composer install
+     ```
+   - Then give the app its own secret key:
+     ```bash
+     php artisan key:generate
      ```
 
 5. **Migrate the Database**
