@@ -4,7 +4,7 @@ Follow these instructions to set up and run the project on your local machine:
 
 ## Prerequisites
 Before proceeding, ensure you have the following installed:
-- **PHP** (Recommended: version 8.0 or later)
+- **PHP** (Recommended: version 8.2 or later)
 - **Composer**
 - **MySQL**
 - **A web server** (e.g., Apache or Nginx)

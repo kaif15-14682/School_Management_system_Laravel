@@ -4,9 +4,10 @@ namespace Illuminate\Foundation\Auth;
 
 use Illuminate\Auth\Events\Lockout;
 use Illuminate\Cache\RateLimiter;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\Lang;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -42,7 +43,7 @@ trait ThrottlesLogins
      * Redirect the user after determining they are locked out.
      *
      * @param  \Illuminate\Http\Request  $request
-     * @return void
+     * @return \Symfony\Component\HttpFoundation\Response
      *
      * @throws \Illuminate\Validation\ValidationException
      */
@@ -53,7 +54,7 @@ trait ThrottlesLogins
         );
 
         throw ValidationException::withMessages([
-            $this->username() => [Lang::get('auth.throttle', [
+            $this->username() => [trans('auth.throttle', [
                 'seconds' => $seconds,
                 'minutes' => ceil($seconds / 60),
             ])],
@@ -90,7 +91,44 @@ trait ThrottlesLogins
      */
     protected function throttleKey(Request $request)
     {
-        return Str::lower($request->input($this->username())).'|'.$request->ip();
+        $username = $request->input($this->username());
+
+        [$cachedUsername, $key] = $request->attributes->get('auth.login_throttle_key', [null, null]);
+
+        if ($key === null || $cachedUsername !== $username) {
+            $user = $this->resolveThrottledUser($request);
+
+            $key = $user
+                ? 'user:'.$user->getAuthIdentifier().'|'.$request->ip()
+                : Str::transliterate(Str::lower($username).'|'.$request->ip());
+
+            $request->attributes->set('auth.login_throttle_key', [$username, $key]);
+        }
+
+        return $key;
+    }
+
+    /**
+     * Resolve the user the given login request refers to.
+     *
+     * @param  \Illuminate\Http\Request  $request
+     * @return \Illuminate\Contracts\Auth\Authenticatable|null
+     */
+    protected function resolveThrottledUser(Request $request)
+    {
+        $username = $request->input($this->username());
+
+        $guard = method_exists($this, 'guard') ? $this->guard() : Auth::guard();
+
+        if (! is_string($username) || $username === '' || ! method_exists($guard, 'getProvider')) {
+            return null;
+        }
+
+        try {
+            return $guard->getProvider()->retrieveByCredentials([$this->username() => $username]);
+        } catch (QueryException) {
+            return null;
+        }
     }
 
     /**

@@ -14,72 +14,111 @@ declare(strict_types=1);
 
 namespace League\CommonMark\Extension\Footnote\Parser;
 
+use League\CommonMark\Environment\EnvironmentAwareInterface;
+use League\CommonMark\Environment\EnvironmentInterface;
 use League\CommonMark\Extension\Footnote\Node\FootnoteRef;
-use League\CommonMark\Inline\Parser\InlineParserInterface;
-use League\CommonMark\InlineParserContext;
-use League\CommonMark\Normalizer\SlugNormalizer;
 use League\CommonMark\Normalizer\TextNormalizerInterface;
+use League\CommonMark\Parser\Inline\InlineParserInterface;
+use League\CommonMark\Parser\Inline\InlineParserMatch;
+use League\CommonMark\Parser\InlineParserContext;
 use League\CommonMark\Reference\Reference;
-use League\CommonMark\Util\ConfigurationAwareInterface;
-use League\CommonMark\Util\ConfigurationInterface;
+use League\Config\ConfigurationInterface;
 
-final class AnonymousFootnoteRefParser implements InlineParserInterface, ConfigurationAwareInterface
+final class AnonymousFootnoteRefParser implements InlineParserInterface, EnvironmentAwareInterface
 {
-    /** @var ConfigurationInterface */
-    private $config;
+    private ConfigurationInterface $config;
 
-    /** @var TextNormalizerInterface */
-    private $slugNormalizer;
+    /** @psalm-readonly-allow-private-mutation */
+    private TextNormalizerInterface $slugNormalizer;
+
+    /** @psalm-readonly */
+    private BracketScanner $brackets;
 
     public function __construct()
     {
-        $this->slugNormalizer = new SlugNormalizer();
+        $this->brackets = new BracketScanner();
     }
 
-    public function getCharacters(): array
+    public function getMatchDefinition(): InlineParserMatch
     {
-        return ['^'];
+        return InlineParserMatch::regex('\^\[(?!\])');
     }
 
     public function parse(InlineParserContext $inlineContext): bool
     {
-        $container = $inlineContext->getContainer();
-        $cursor = $inlineContext->getCursor();
-        $nextChar = $cursor->peek();
-        if ($nextChar !== '[') {
+        $cursor        = $inlineContext->getCursor();
+        $previousState = $cursor->saveState();
+        $cursor->advanceBy($inlineContext->getFullMatchLength());
+
+        $start = $cursor->getPosition();
+        $end   = $this->findEnd($inlineContext);
+        $cursor->restoreState($previousState);
+
+        if ($end === null) {
             return false;
         }
-        $state = $cursor->saveState();
 
-        $m = $cursor->match('/\^\[[^\n^\]]+\]/');
-        if ($m !== null) {
-            if (\preg_match('#\^\[([^\]]+)\]#', $m, $matches) > 0) {
-                $reference = $this->createReference($matches[1]);
-                $container->appendChild(new FootnoteRef($reference, $matches[1]));
+        $label = $cursor->getSubstring($start, $end - $start);
+        $cursor->advanceBy($end + 1 - $cursor->getPosition());
 
-                return true;
+        $reference = $this->createReference($label);
+        $inlineContext->getContainer()->appendChild(new FootnoteRef($reference, $label));
+
+        return true;
+    }
+
+    /**
+     * Finds the position of the "]" which ends the note starting at the cursor
+     *
+     * The note may contain bracket pairs, such as links or citations; otherwise it ends at the first "]".
+     * Looking for pairs stops at the next "^[", so that text isn't searched again for each unclosed note.
+     */
+    private function findEnd(InlineParserContext $inlineContext): ?int
+    {
+        $cursor      = $inlineContext->getCursor();
+        $firstCloser = null;
+        $isPairing   = true;
+        $isInPair    = false;
+
+        while ($isPairing || $firstCloser === null) {
+            $bracket = $this->brackets->next($inlineContext);
+            if ($bracket === null) {
+                break;
+            }
+
+            if ($bracket === ']') {
+                $closer = $cursor->getPosition() - 1;
+                if ($isPairing && ! $isInPair) {
+                    return $closer;
+                }
+
+                $firstCloser ??= $closer;
+                $isInPair      = false;
+                $this->brackets->skipLinkDestination($inlineContext);
+            } elseif ($bracket === '^[' || $isInPair) {
+                $isPairing = false;
+            } else {
+                $isInPair = true;
             }
         }
 
-        $cursor->restoreState($state);
-
-        return false;
+        return $firstCloser;
     }
 
     private function createReference(string $label): Reference
     {
-        $refLabel = $this->slugNormalizer->normalize($label);
-        $refLabel = \mb_substr($refLabel, 0, 20);
+        $refLabel = $this->slugNormalizer->normalize($label, ['length' => 20]);
 
         return new Reference(
             $refLabel,
-            '#' . $this->config->get('footnote/footnote_id_prefix', 'fn:') . $refLabel,
+            '#' . $this->config->get('footnote/footnote_id_prefix') . $refLabel,
             $label
         );
     }
 
-    public function setConfiguration(ConfigurationInterface $config): void
+    public function setEnvironment(EnvironmentInterface $environment): void
     {
-        $this->config = $config;
+        $this->config         = $environment->getConfiguration();
+        $this->slugNormalizer = $environment->getSlugNormalizer();
     }
 }
