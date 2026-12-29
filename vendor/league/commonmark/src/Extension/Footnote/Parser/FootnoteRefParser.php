@@ -15,58 +15,75 @@ declare(strict_types=1);
 namespace League\CommonMark\Extension\Footnote\Parser;
 
 use League\CommonMark\Extension\Footnote\Node\FootnoteRef;
-use League\CommonMark\Inline\Parser\InlineParserInterface;
-use League\CommonMark\InlineParserContext;
+use League\CommonMark\Parser\Inline\InlineParserInterface;
+use League\CommonMark\Parser\Inline\InlineParserMatch;
+use League\CommonMark\Parser\InlineParserContext;
 use League\CommonMark\Reference\Reference;
-use League\CommonMark\Util\ConfigurationAwareInterface;
-use League\CommonMark\Util\ConfigurationInterface;
+use League\Config\ConfigurationAwareInterface;
+use League\Config\ConfigurationInterface;
 
 final class FootnoteRefParser implements InlineParserInterface, ConfigurationAwareInterface
 {
-    /** @var ConfigurationInterface */
-    private $config;
+    private ConfigurationInterface $config;
 
-    public function getCharacters(): array
+    /** @psalm-readonly */
+    private BracketScanner $brackets;
+
+    public function __construct()
     {
-        return ['['];
+        $this->brackets = new BracketScanner();
+    }
+
+    public function getMatchDefinition(): InlineParserMatch
+    {
+        return InlineParserMatch::regex('\[\^([^\s\]]++)(?:\]|(*SKIP)(*FAIL))');
     }
 
     public function parse(InlineParserContext $inlineContext): bool
     {
-        $container = $inlineContext->getContainer();
-        $cursor = $inlineContext->getCursor();
-        $nextChar = $cursor->peek();
-        if ($nextChar !== '^') {
+        [$label] = $inlineContext->getSubMatches();
+        $cursor  = $inlineContext->getCursor();
+        if (\strpbrk($label, '`<') !== false && ! $this->isClosedByBracket($inlineContext)) {
             return false;
         }
 
-        $state = $cursor->saveState();
+        $cursor->advanceBy($inlineContext->getFullMatchLength());
+        $inlineContext->getContainer()->appendChild(new FootnoteRef($this->createReference($label)));
 
-        $m = $cursor->match('#\[\^([^\]]+)\]#');
-        if ($m !== null) {
-            if (\preg_match('#\[\^([^\]]+)\]#', $m, $matches) > 0) {
-                $container->appendChild(new FootnoteRef($this->createReference($matches[1])));
+        return true;
+    }
 
-                return true;
-            }
-        }
+    /**
+     * The matched "]" doesn't end the reference if it's inside something like a code span
+     */
+    private function isClosedByBracket(InlineParserContext $inlineContext): bool
+    {
+        $cursor        = $inlineContext->getCursor();
+        $previousState = $cursor->saveState();
+        $end           = $cursor->getPosition() + $inlineContext->getFullMatchLength();
+        $cursor->advanceBy(2);
 
-        $cursor->restoreState($state);
+        do {
+            $bracket = $this->brackets->next($inlineContext);
+        } while ($bracket !== null && $cursor->getPosition() < $end);
 
-        return false;
+        $isClosed = $bracket !== null && $cursor->getPosition() === $end;
+        $cursor->restoreState($previousState);
+
+        return $isClosed;
     }
 
     private function createReference(string $label): Reference
     {
         return new Reference(
             $label,
-            '#' . $this->config->get('footnote/footnote_id_prefix', 'fn:') . $label,
+            '#' . $this->config->get('footnote/footnote_id_prefix') . $label,
             $label
         );
     }
 
-    public function setConfiguration(ConfigurationInterface $config): void
+    public function setConfiguration(ConfigurationInterface $configuration): void
     {
-        $this->config = $config;
+        $this->config = $configuration;
     }
 }

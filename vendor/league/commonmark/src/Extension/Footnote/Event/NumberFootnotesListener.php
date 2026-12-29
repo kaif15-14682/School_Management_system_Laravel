@@ -16,42 +16,50 @@ namespace League\CommonMark\Extension\Footnote\Event;
 
 use League\CommonMark\Event\DocumentParsedEvent;
 use League\CommonMark\Extension\Footnote\Node\FootnoteRef;
+use League\CommonMark\Normalizer\TextNormalizer;
 use League\CommonMark\Reference\Reference;
 
 final class NumberFootnotesListener
 {
     public function onDocumentParsed(DocumentParsedEvent $event): void
     {
-        $document = $event->getDocument();
-        $walker = $document->walker();
-        $nextCounter = 1;
-        $usedLabels = [];
-        $usedCounters = [];
+        $document   = $event->getDocument();
+        $normalizer = new TextNormalizer();
+        $refs       = [];
+        $reserved   = [];
+        $counters   = [];
+        $suffixes   = [];
+        $backrefs   = [];
 
-        while ($event = $walker->next()) {
-            if (!$event->isEntering()) {
+        // Reserve even labels which appear later, using the same normalization as ReferenceMap.
+        foreach ($document->iterator() as $node) {
+            if (! $node instanceof FootnoteRef) {
                 continue;
             }
 
-            $node = $event->getNode();
+            $key            = $normalizer->normalize($node->getReference()->getLabel());
+            $refs[]         = [$node, $key];
+            $reserved[$key] = true;
+        }
 
-            if (!$node instanceof FootnoteRef) {
-                continue;
-            }
-
+        foreach ($refs as [$node, $key]) {
             $existingReference = $node->getReference();
-            $label = $existingReference->getLabel();
-            $counter = $nextCounter;
-            $canIncrementCounter = true;
+            $label             = $existingReference->getLabel();
 
-            if (\array_key_exists($label, $usedLabels)) {
-                /*
-                 * Reference is used again, we need to point
-                 * to the same footnote. But with a different ID
-                 */
-                $counter = $usedCounters[$label];
-                $label = $label . '__' . ++$usedLabels[$label];
-                $canIncrementCounter = false;
+            if (isset($counters[$label])) {
+                $counter = $counters[$label];
+                // Labels which normalize the same share a counter so they don't re-scan each other's suffixes
+                do {
+                    $candidate  = $label . '__' . ++$suffixes[$key];
+                    $normalized = $normalizer->normalize($candidate);
+                } while (isset($reserved[$normalized]));
+
+                $reserved[$normalized] = true;
+                $label                 = $candidate;
+            } else {
+                $counter          = \count($counters) + 1;
+                $counters[$label] = $counter;
+                $suffixes[$key] ??= 1;
             }
 
             // rewrite reference title to use a numeric link
@@ -63,24 +71,20 @@ final class NumberFootnotesListener
 
             // Override reference with numeric link
             $node->setReference($newReference);
-            $document->getReferenceMap()->addReference($newReference);
+            $document->getReferenceMap()->add($newReference);
 
             /*
-             * Store created references in document for
-             * creating FootnoteBackrefs
+             * Store created references for creating FootnoteBackrefs.
+             *
+             * These are collected into a plain array keyed by the exact destination rather than
+             * written straight into $document->data: destinations are built from user-supplied
+             * labels, and Data treats both "." and "/" as key path delimiters. Using them as
+             * paths would let distinct labels collapse onto a shared entry, or nest one label's
+             * entry inside another's.
              */
-            if (false === $document->getData($existingReference->getDestination(), false)) {
-                $document->data[$existingReference->getDestination()] = [];
-            }
-
-            $document->data[$existingReference->getDestination()][] = $newReference;
-
-            $usedLabels[$label] = 1;
-            $usedCounters[$label] = $nextCounter;
-
-            if ($canIncrementCounter) {
-                $nextCounter++;
-            }
+            $backrefs[$existingReference->getDestination()][] = $newReference;
         }
+
+        $document->data->set('footnote/backrefs', $backrefs);
     }
 }
